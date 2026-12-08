@@ -266,6 +266,89 @@ final class forums_test extends route_testcase {
     }
 
     /**
+     * Reads do not grow with discussions listed.
+     */
+    public function test_get_discussions_query_count_does_not_grow(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $generator = self::getDataGenerator();
+        $forumgenerator = $generator->get_plugin_generator('mod_forum');
+        $course = $generator->create_course();
+        $forum = $generator->create_module('forum', [
+            'course' => $course->id,
+            'type' => 'qanda',
+            'groupmode' => SEPARATEGROUPS,
+        ]);
+        $group = $generator->create_group(['courseid' => $course->id]);
+        $student = $generator->create_and_enrol($course, 'student');
+        $teacher = $generator->create_and_enrol($course, 'editingteacher');
+        $generator->create_group_member(['groupid' => $group->id, 'userid' => $student->id]);
+        $this->setUser($teacher);
+
+        $measure = function (int $discussions) use ($DB, $forumgenerator, $course, $forum, $student, $group): int {
+            for ($i = 0; $i < $discussions; $i++) {
+                $forumgenerator->create_discussion([
+                    'course' => $course->id,
+                    'forum' => $forum->id,
+                    'userid' => $student->id,
+                    'groupid' => $group->id,
+                ]);
+            }
+            $reads = $DB->perf_get_reads();
+            $response = $this->get_discussions($forum->id, ['perPage' => 100]);
+            $reads = $DB->perf_get_reads() - $reads;
+            $this->assert_valid_response($response);
+            return $reads;
+        };
+
+        // Warm the caches shared between requests.
+        $measure(5);
+        $fewreads = $measure(0);
+        $manyreads = $measure(20);
+        $this->assertSame($fewreads, $manyreads);
+    }
+
+    /**
+     * Reads do not grow with group discussions listed for a member.
+     */
+    public function test_get_discussions_query_count_does_not_grow_for_group_member(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $generator = self::getDataGenerator();
+        $forumgenerator = $generator->get_plugin_generator('mod_forum');
+        $course = $generator->create_course();
+        $forum = $generator->create_module('forum', ['course' => $course->id, 'groupmode' => SEPARATEGROUPS]);
+        $group = $generator->create_group(['courseid' => $course->id]);
+        $student = $generator->create_and_enrol($course, 'student');
+        $generator->create_group_member(['groupid' => $group->id, 'userid' => $student->id]);
+        $this->setUser($student);
+
+        $measure = function (int $discussions) use ($DB, $forumgenerator, $course, $forum, $student, $group): int {
+            for ($i = 0; $i < $discussions; $i++) {
+                $forumgenerator->create_discussion([
+                    'course' => $course->id,
+                    'forum' => $forum->id,
+                    'userid' => $student->id,
+                    'groupid' => $group->id,
+                ]);
+            }
+            $reads = $DB->perf_get_reads();
+            $response = $this->get_discussions($forum->id, ['perPage' => 100]);
+            $reads = $DB->perf_get_reads() - $reads;
+            $this->assert_valid_response($response);
+            return $reads;
+        };
+
+        // Warm the caches shared between requests.
+        $measure(5);
+        $fewreads = $measure(0);
+        $manyreads = $measure(20);
+        $this->assertSame($fewreads, $manyreads);
+    }
+
+    /**
      * The discussion creation time is returned.
      */
     public function test_get_discussions_summaries_created_and_sort(): void {

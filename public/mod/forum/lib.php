@@ -3620,9 +3620,18 @@ function forum_user_can_post_discussion($forum, $currentgroup=null, $unused=-1, 
  * @param object $cm
  * @param object $course
  * @param object $context
+ * @param callable|null $ismember Replaces groups_is_member() when set.
  * @return bool
  */
-function forum_user_can_post($forum, $discussion, $user=NULL, $cm=NULL, $course=NULL, $context=NULL) {
+function forum_user_can_post(
+    $forum,
+    $discussion,
+    $user = null,
+    $cm = null,
+    $course = null,
+    $context = null,
+    ?callable $ismember = null,
+) {
     global $USER, $DB;
     if (empty($user)) {
         $user = $USER;
@@ -3697,14 +3706,14 @@ function forum_user_can_post($forum, $discussion, $user=NULL, $cm=NULL, $course=
             // allow students to reply to all participants discussions - this was not possible in Moodle <1.8
             return true;
         }
-        return groups_is_member($discussion->groupid);
+        return $ismember ? $ismember($discussion->groupid) : groups_is_member($discussion->groupid);
 
     } else {
         //separate groups
         if ($discussion->groupid == -1) {
             return false;
         }
-        return groups_is_member($discussion->groupid);
+        return $ismember ? $ismember($discussion->groupid) : groups_is_member($discussion->groupid);
     }
 }
 
@@ -3734,20 +3743,22 @@ function forum_user_can_see_timed_discussion($discussion, $user, $context) {
 }
 
 /**
-* Check to ensure a user can view a group discussion.
-*
-* @param object $discussion
-* @param object $cm
-* @param object $context
-* @return boolean returns true if they can view post, false otherwise
-*/
-function forum_user_can_see_group_discussion($discussion, $cm, $context) {
+ * Check to ensure a user can view a group discussion.
+ *
+ * @param object $discussion
+ * @param object $cm
+ * @param object $context
+ * @param callable|null $ismember Replaces groups_is_member() when set.
+ * @return boolean returns true if they can view post, false otherwise
+ */
+function forum_user_can_see_group_discussion($discussion, $cm, $context, ?callable $ismember = null) {
 
     // If it's a grouped discussion, make sure the user is a member.
     if ($discussion->groupid > 0) {
         $groupmode = groups_get_activity_groupmode($cm);
         if ($groupmode == SEPARATEGROUPS) {
-            return groups_is_member($discussion->groupid) || has_capability('moodle/site:accessallgroups', $context);
+            return has_capability('moodle/site:accessallgroups', $context)
+                || ($ismember ? $ismember($discussion->groupid) : groups_is_member($discussion->groupid));
         }
     }
 
@@ -3812,9 +3823,18 @@ function forum_user_can_see_discussion($forum, $discussion, $context, $user=NULL
  * @param   \stdClass $user The user to test - if not specified, the current user is checked.
  * @param   \stdClass $cm The Course Module that the forum is in (required).
  * @param   bool      $checkdeleted Whether to check the deleted flag on the post.
+ * @param   callable|null $ismember Replaces groups_is_member() when set.
  * @return  bool
  */
-function forum_user_can_see_post($forum, $discussion, $post, $user = null, $cm = null, $checkdeleted = true) {
+function forum_user_can_see_post(
+    $forum,
+    $discussion,
+    $post,
+    $user = null,
+    $cm = null,
+    $checkdeleted = true,
+    ?callable $ismember = null,
+) {
     global $CFG, $USER, $DB;
 
     // retrieve objects (yuk)
@@ -3884,7 +3904,7 @@ function forum_user_can_see_post($forum, $discussion, $post, $user = null, $cm =
         return false;
     }
 
-    if (!forum_user_can_see_group_discussion($discussion, $cm, $modcontext)) {
+    if (!forum_user_can_see_group_discussion($discussion, $cm, $modcontext, $ismember)) {
         return false;
     }
 

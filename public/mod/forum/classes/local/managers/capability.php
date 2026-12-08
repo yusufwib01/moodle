@@ -63,6 +63,12 @@ class capability {
     private $context;
     /** @var array $canviewpostcache Cache of discussion posts that can be viewed by a user. */
     protected $canviewpostcache = [];
+    /** @var array $throttlingcache Throttling warning by user id, false when not throttled. */
+    protected $throttlingcache = [];
+    /** @var array $postedindiscussionscache Posted discussion ids by user id. */
+    protected $postedindiscussionscache = [];
+    /** @var array $groupmembershipcache Group ids by user id. */
+    protected $groupmembershipcache = [];
 
     /**
      * Constructor.
@@ -121,7 +127,7 @@ class capability {
 
         // If the user reaches the number of posts equal to warning/blocking setting then return the value of canpost in $warningobj.
         $cmrecord = $this->forum->get_course_module_record();
-        if ($warningobj = forum_check_throttling($this->forumrecord, $cmrecord)) {
+        if ($warningobj = forum_check_throttling($this->get_forum_record(), $cmrecord)) {
             return $warningobj->canpost;
         }
 
@@ -180,6 +186,51 @@ class capability {
         // Check if the user is a member.
         // This is the most expensive check.
         return groups_is_member($groupid, $user->id);
+    }
+
+    /**
+     * Cached groups_is_member() for this manager.
+     *
+     * @param stdClass $user The user to check
+     * @param int $groupid The group to check
+     * @return bool
+     */
+    protected function is_group_member(stdClass $user, int $groupid): bool {
+        global $DB;
+
+        if (!isset($this->groupmembershipcache[$user->id])) {
+            $courseid = $this->get_forum()->get_course_id();
+            $sql = "SELECT gm.groupid
+                      FROM {groups_members} gm
+                      JOIN {groups} g ON gm.groupid = g.id
+                     WHERE g.courseid = :courseid
+                           AND gm.userid = :userid";
+            $params = ['courseid' => $courseid, 'userid' => $user->id];
+            // Same visibility rule as groups_is_member().
+            if (!\core_group\visibility::can_view_all_groups($courseid)) {
+                [$visibilitywhere, $visibilityparams] = \core_group\visibility::sql_group_visibility_where($user->id);
+                $sql .= " AND " . $visibilitywhere;
+                $params = array_merge($params, $visibilityparams);
+            }
+            $this->groupmembershipcache[$user->id] = array_flip($DB->get_fieldset_sql($sql, $params));
+        }
+        return isset($this->groupmembershipcache[$user->id][$groupid]);
+    }
+
+    /**
+     * Get a cached groups_is_member() for the lib checks, or null for another user.
+     *
+     * @param stdClass $user The user being checked
+     * @return callable|null
+     */
+    protected function get_group_member_callback(stdClass $user): ?callable {
+        global $USER;
+
+        // The lib checks always test the current user.
+        if ($user->id != $USER->id) {
+            return null;
+        }
+        return fn(int $groupid): bool => $this->is_group_member($user, $groupid);
     }
 
     /**
@@ -272,11 +323,33 @@ class capability {
             // If it's a Q and A forum then the user must either have the capability to view without
             // posting or the user must have posted before they can view the discussion.
             return !has_capability('mod/forum:viewqandawithoutposting', $this->get_context(), $user) &&
-                !forum_user_has_posted($forum->get_id(), $discussion->get_id(), $user->id);
+                !$this->has_posted_in_discussion($user, $discussion);
         } else {
             // No other forum types require posting before viewing.
             return false;
         }
+    }
+
+    /**
+     * Has the user posted in the discussion? Cached for this manager.
+     *
+     * @param stdClass $user The user to check
+     * @param discussion_entity $discussion The discussion to check
+     * @return bool
+     */
+    protected function has_posted_in_discussion(stdClass $user, discussion_entity $discussion): bool {
+        global $DB;
+
+        if (!isset($this->postedindiscussionscache[$user->id])) {
+            $sql = "SELECT DISTINCT p.discussion
+                      FROM {forum_posts} p
+                      JOIN {forum_discussions} d ON d.id = p.discussion
+                     WHERE d.forum = :forumid AND p.userid = :userid";
+            $this->postedindiscussionscache[$user->id] = array_flip(
+                $DB->get_fieldset_sql($sql, ['forumid' => $this->forum->get_id(), 'userid' => $user->id]),
+            );
+        }
+        return isset($this->postedindiscussionscache[$user->id][$discussion->get_id()]);
     }
 
     /**
@@ -328,13 +401,39 @@ class capability {
         $coursemodule = $forum->get_course_module_record();
         $course = $forum->get_course_record();
 
-        $status = forum_user_can_post($forumrecord, $discussionrecord, $user, $coursemodule, $course, $context);
+        $status = forum_user_can_post(
+            $forumrecord,
+            $discussionrecord,
+            $user,
+            $coursemodule,
+            $course,
+            $context,
+            $this->get_group_member_callback($user),
+        );
 
         // If the user reaches the number of posts equal to warning/blocking setting then logically and canpost value with $status.
-        if ($warningobj = forum_check_throttling($forumrecord, $coursemodule)) {
+        if ($warningobj = $this->get_throttling_warning()) {
             return $status && $warningobj->canpost;
         }
         return $status;
+    }
+
+    /**
+     * Get the current user's throttling warning, cached for this manager.
+     *
+     * @return stdClass|false The warning from forum_check_throttling(), or false
+     */
+    protected function get_throttling_warning(): stdClass|false {
+        global $USER;
+
+        // Like forum_check_throttling(), this is for the current user.
+        if (!array_key_exists($USER->id, $this->throttlingcache)) {
+            $this->throttlingcache[$USER->id] = forum_check_throttling(
+                $this->get_forum_record(),
+                $this->forum->get_course_module_record(),
+            );
+        }
+        return $this->throttlingcache[$USER->id];
     }
 
     /**
@@ -387,7 +486,15 @@ class capability {
         $discussionrecord = $this->get_discussion_record($discussion);
         $postrecord = $this->get_post_record($post);
         $coursemodule = $forum->get_course_module_record();
-        $canviewpost = forum_user_can_see_post($forumrecord, $discussionrecord, $postrecord, $user, $coursemodule, false);
+        $canviewpost = forum_user_can_see_post(
+            $forumrecord,
+            $discussionrecord,
+            $postrecord,
+            $user,
+            $coursemodule,
+            false,
+            $this->get_group_member_callback($user),
+        );
 
         // Then cache the result before returning.
         $this->canviewpostcache[$user->id][$post->get_id()] = $canviewpost;

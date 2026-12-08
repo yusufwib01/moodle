@@ -445,6 +445,332 @@ final class managers_capability_test extends \advanced_testcase {
     }
 
     /**
+     * Create a student in the course, enrol them and log them in.
+     *
+     * @return \stdClass
+     */
+    private function create_logged_in_student(): \stdClass {
+        $student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->setUser($student);
+        return $student;
+    }
+
+    /**
+     * Throttling settings that warn at two posts and block at three.
+     *
+     * @return array
+     */
+    private function get_throttling_settings(): array {
+        return ['blockafter' => 3, 'blockperiod' => DAYSECS, 'warnafter' => 2];
+    }
+
+    /**
+     * Cached membership matches groups_is_member() for each group visibility.
+     */
+    public function test_is_group_member_matches_groups_is_member(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $forumrecord = $generator->create_module('forum', ['course' => $course->id, 'groupmode' => SEPARATEGROUPS]);
+        $coursemodule = get_coursemodule_from_instance('forum', $forumrecord->id);
+        $forum = $this->entityfactory->get_forum_from_stdClass(
+            $forumrecord,
+            \context_module::instance($coursemodule->id),
+            $coursemodule,
+            $course,
+        );
+
+        $groupids = [];
+        foreach ([GROUPS_VISIBILITY_ALL, GROUPS_VISIBILITY_MEMBERS, GROUPS_VISIBILITY_OWN, GROUPS_VISIBILITY_NONE] as $visibility) {
+            foreach ([true, false] as $participation) {
+                $groupids[] = $generator->create_group([
+                    'courseid' => $course->id,
+                    'visibility' => $visibility,
+                    'participation' => $participation,
+                ])->id;
+            }
+        }
+        $groupids[] = 987654;
+
+        $member = $generator->create_and_enrol($course, 'student');
+        $nonmember = $generator->create_and_enrol($course, 'student');
+        $othermember = $generator->create_and_enrol($course, 'student');
+        $teacher = $generator->create_and_enrol($course, 'editingteacher');
+        foreach (array_slice($groupids, 0, -1) as $groupid) {
+            $generator->create_group_member(['groupid' => $groupid, 'userid' => $member->id]);
+            $generator->create_group_member(['groupid' => $groupid, 'userid' => $teacher->id]);
+        }
+        $generator->create_group_member(['groupid' => $groupids[0], 'userid' => $othermember->id]);
+
+        $method = new \ReflectionMethod(capability_manager::class, 'is_group_member');
+        foreach ([$member, $nonmember, $othermember, $teacher, get_admin()] as $user) {
+            // Visibility applies to the current user.
+            $this->setUser($user);
+            $manager = $this->managerfactory->get_capability_manager($forum);
+            foreach ($groupids as $groupid) {
+                $this->assertSame(
+                    groups_is_member($groupid, $user->id),
+                    $method->invoke($manager, $user, $groupid),
+                    "User {$user->id} group {$groupid}",
+                );
+            }
+        }
+
+        // Again with the student allowed to view hidden groups.
+        $this->setUser($member);
+        $studentrole = $DB->get_field('role', 'id', ['shortname' => 'student']);
+        assign_capability('moodle/course:viewhiddengroups', CAP_ALLOW, $studentrole, \context_course::instance($course->id), true);
+        accesslib_clear_all_caches_for_unit_testing();
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        foreach ($groupids as $groupid) {
+            $this->assertSame(
+                groups_is_member($groupid, $member->id),
+                $method->invoke($manager, $member, $groupid),
+            );
+        }
+    }
+
+    /**
+     * Group checks match groups_is_member() when the user can view all groups.
+     */
+    public function test_group_checks_when_user_can_view_all_groups(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $generator = $this->getDataGenerator();
+        $forumrecord = $generator->create_module('forum', ['course' => $this->course->id, 'groupmode' => SEPARATEGROUPS]);
+        $coursemodule = get_coursemodule_from_instance('forum', $forumrecord->id);
+        $forum = $this->entityfactory->get_forum_from_stdClass(
+            $forumrecord,
+            \context_module::instance($coursemodule->id),
+            $coursemodule,
+            $this->course,
+        );
+        $groups = [
+            $generator->create_group(['courseid' => $this->course->id, 'visibility' => GROUPS_VISIBILITY_ALL]),
+            $generator->create_group(['courseid' => $this->course->id, 'visibility' => GROUPS_VISIBILITY_NONE]),
+            $generator->create_group(['courseid' => $this->course->id, 'visibility' => GROUPS_VISIBILITY_NONE]),
+        ];
+
+        // Hidden groups need the capability to see all.
+        $student = $this->create_logged_in_student();
+        $studentrole = $DB->get_field('role', 'id', ['shortname' => 'student']);
+        $coursecontext = \context_course::instance($this->course->id);
+        assign_capability('moodle/course:viewhiddengroups', CAP_ALLOW, $studentrole, $coursecontext, true);
+        accesslib_clear_all_caches_for_unit_testing();
+        $this->assertTrue(\core_group\visibility::can_view_all_groups($this->course->id));
+        $this->assertFalse(has_capability('moodle/site:accessallgroups', $forum->get_context(), $student));
+
+        $generator->create_group_member(['groupid' => $groups[0]->id, 'userid' => $student->id]);
+        $generator->create_group_member(['groupid' => $groups[1]->id, 'userid' => $student->id]);
+
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        $expectedmembership = [true, true, false];
+        foreach ($groups as $index => $group) {
+            [$record, $discussionrecord] = $this->helper_post_to_forum($forumrecord, $student, ['groupid' => $group->id]);
+            $discussion = $this->entityfactory->get_discussion_from_stdClass($record);
+            $post = $this->entityfactory->get_post_from_stdClass($discussionrecord);
+
+            $this->assertSame($expectedmembership[$index], groups_is_member($group->id, $student->id));
+            $this->assertSame($expectedmembership[$index], $manager->can_post_in_discussion($student, $discussion));
+            $this->assertSame(
+                forum_user_can_see_post($forumrecord, $record, $discussionrecord, $student, $coursemodule),
+                $manager->can_view_post($student, $discussion, $post),
+            );
+        }
+    }
+
+    /**
+     * The shared group membership callback is only provided for the current user.
+     */
+    public function test_group_member_callback_only_for_current_user(): void {
+        $this->resetAfterTest();
+
+        $generator = $this->getDataGenerator();
+        $forumrecord = $generator->create_module('forum', ['course' => $this->course->id, 'groupmode' => SEPARATEGROUPS]);
+        $coursemodule = get_coursemodule_from_instance('forum', $forumrecord->id);
+        $forum = $this->entityfactory->get_forum_from_stdClass(
+            $forumrecord,
+            \context_module::instance($coursemodule->id),
+            $coursemodule,
+            $this->course,
+        );
+        $usera = $this->create_logged_in_student();
+        $userb = $generator->create_and_enrol($this->course, 'student');
+
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        $method = new \ReflectionMethod(capability_manager::class, 'get_group_member_callback');
+        $this->assertNull($method->invoke($manager, $userb));
+        $this->assertIsCallable($method->invoke($manager, $usera));
+    }
+
+    /**
+     * Group memberships are read once per manager.
+     */
+    public function test_group_checks_read_membership_once_per_manager(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $generator = $this->getDataGenerator();
+        $forumrecord = $generator->create_module('forum', ['course' => $this->course->id, 'groupmode' => SEPARATEGROUPS]);
+        $coursemodule = get_coursemodule_from_instance('forum', $forumrecord->id);
+        $forum = $this->entityfactory->get_forum_from_stdClass(
+            $forumrecord,
+            \context_module::instance($coursemodule->id),
+            $coursemodule,
+            $this->course,
+        );
+        $groups = [
+            $generator->create_group(['courseid' => $this->course->id]),
+            $generator->create_group(['courseid' => $this->course->id]),
+        ];
+        $student = $this->create_logged_in_student();
+        $generator->create_group_member(['groupid' => $groups[0]->id, 'userid' => $student->id]);
+
+        $discussions = [];
+        foreach ($groups as $group) {
+            [$record] = $this->helper_post_to_forum($forumrecord, $student, ['groupid' => $group->id]);
+            $discussions[] = $this->entityfactory->get_discussion_from_stdClass($record);
+        }
+
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        $this->assertTrue($manager->can_post_in_discussion($student, $discussions[0]));
+        $this->assertFalse($manager->can_post_in_discussion($student, $discussions[1]));
+
+        $reads = $DB->perf_get_reads();
+        $this->assertTrue($manager->can_post_in_discussion($student, $discussions[0]));
+        $this->assertFalse($manager->can_post_in_discussion($student, $discussions[1]));
+        $this->assertSame(0, $DB->perf_get_reads() - $reads);
+    }
+
+    /**
+     * Throttling still applies and is read once per manager.
+     */
+    public function test_can_post_in_discussion_throttling_cached(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $student = $this->create_logged_in_student();
+        $forum = $this->create_forum($this->get_throttling_settings());
+        $forumrecord = (object) array_merge((array) $this->forumrecord, $this->get_throttling_settings());
+
+        // No posts, a warning post count, and the blocking post count.
+        foreach ([0 => true, 2 => true, 3 => false] as $posts => $expected) {
+            while ($DB->count_records('forum_posts', ['userid' => $student->id]) < $posts) {
+                $this->helper_post_to_forum($this->forumrecord, $student);
+            }
+            $manager = $this->managerfactory->get_capability_manager($forum);
+            $this->assertSame($expected, $manager->can_post_in_discussion($student, $this->discussion));
+            $throttling = forum_check_throttling($forumrecord, $this->coursemodule);
+            $this->assertSame($expected, $throttling ? $throttling->canpost : true);
+        }
+
+        // A second call on the same manager skips the post count query.
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        $reads = $DB->perf_get_reads();
+        $manager->can_post_in_discussion($student, $this->discussion);
+        $firstreads = $DB->perf_get_reads() - $reads;
+        $reads = $DB->perf_get_reads();
+        $manager->can_post_in_discussion($student, $this->discussion);
+        $secondreads = $DB->perf_get_reads() - $reads;
+        $this->assertLessThan($firstreads, $secondreads);
+    }
+
+    /**
+     * A manager created after the user posts counts the new post.
+     */
+    public function test_can_post_in_discussion_throttling_fresh_manager(): void {
+        $this->resetAfterTest();
+
+        $student = $this->create_logged_in_student();
+        $forum = $this->create_forum($this->get_throttling_settings());
+
+        $this->helper_post_to_forum($this->forumrecord, $student);
+        $this->helper_post_to_forum($this->forumrecord, $student);
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        $this->assertTrue($manager->can_post_in_discussion($student, $this->discussion));
+
+        $this->helper_post_to_forum($this->forumrecord, $student);
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        $this->assertFalse($manager->can_post_in_discussion($student, $this->discussion));
+    }
+
+    /**
+     * A reused manager still enforces the blocking limit.
+     */
+    public function test_can_create_discussions_throttling_not_cached(): void {
+        $this->resetAfterTest();
+
+        $student = $this->create_logged_in_student();
+        $generator = $this->getDataGenerator();
+        $forumrecord = $generator->create_module('forum', [
+            'course' => $this->course->id,
+            'groupmode' => SEPARATEGROUPS,
+            'blockafter' => 2,
+            'blockperiod' => DAYSECS,
+            'warnafter' => 1,
+        ]);
+        $cm = get_coursemodule_from_instance('forum', $forumrecord->id);
+        $forum = $this->entityfactory->get_forum_from_stdClass(
+            $forumrecord,
+            \context_module::instance($cm->id),
+            $cm,
+            $this->course
+        );
+        $groups = [];
+        for ($i = 0; $i < 3; $i++) {
+            $groups[$i] = $generator->create_group(['courseid' => $this->course->id]);
+            $generator->create_group_member(['groupid' => $groups[$i]->id, 'userid' => $student->id]);
+        }
+        $forumgenerator = $generator->get_plugin_generator('mod_forum');
+
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        foreach ([0, 1] as $i) {
+            $this->assertTrue($manager->can_create_discussions($student, $groups[$i]->id));
+            $forumgenerator->create_discussion([
+                'course' => $this->course->id,
+                'forum' => $forumrecord->id,
+                'userid' => $student->id,
+                'groupid' => $groups[$i]->id,
+            ]);
+        }
+        $this->assertFalse($manager->can_create_discussions($student, $groups[2]->id));
+    }
+
+    /**
+     * Q&A posted discussions are read once per manager.
+     */
+    public function test_must_post_before_viewing_discussion_cached(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $student = $this->create_logged_in_student();
+        $forum = $this->create_forum(['type' => 'qanda']);
+        $discussiona = $this->discussion;
+        [$recordb] = $this->helper_post_to_forum($this->forumrecord, $this->user);
+        $discussionb = $this->entityfactory->get_discussion_from_stdClass($recordb);
+
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        $this->assertTrue($manager->must_post_before_viewing_discussion($student, $discussiona));
+        $this->assertTrue($manager->must_post_before_viewing_discussion($student, $discussionb));
+
+        $this->getDataGenerator()->get_plugin_generator('mod_forum')->create_post([
+            'discussion' => $discussiona->get_id(),
+            'parent' => $this->postrecord->id,
+            'userid' => $student->id,
+        ]);
+
+        // A manager created after the post sees it, and only for that discussion.
+        $manager = $this->managerfactory->get_capability_manager($forum);
+        $this->assertFalse($manager->must_post_before_viewing_discussion($student, $discussiona));
+        $reads = $DB->perf_get_reads();
+        $this->assertTrue($manager->must_post_before_viewing_discussion($student, $discussionb));
+        $this->assertSame(0, $DB->perf_get_reads() - $reads);
+    }
+
+    /**
      * Test can_subscribe_to_discussion.
      */
     public function test_can_subscribe_to_discussion(): void {
@@ -569,6 +895,8 @@ final class managers_capability_test extends \advanced_testcase {
 
         $this->getDataGenerator()->create_group_member(['userid' => $user->id, 'groupid' => $group->id]);
 
+        // Memberships are cached, so use a new manager.
+        $capabilitymanager = $this->managerfactory->get_capability_manager($forum);
         $this->assertTrue($capabilitymanager->can_post_in_discussion($user, $discussion));
 
         // Forum in visible group mode.
@@ -601,6 +929,8 @@ final class managers_capability_test extends \advanced_testcase {
 
         $this->getDataGenerator()->create_group_member(['userid' => $user->id, 'groupid' => $group->id]);
 
+        // Memberships are cached, so use a new manager.
+        $capabilitymanager = $this->managerfactory->get_capability_manager($forum);
         $this->assertTrue($capabilitymanager->can_post_in_discussion($user, $discussion));
 
         $now = time();
@@ -906,6 +1236,8 @@ final class managers_capability_test extends \advanced_testcase {
 
         $this->getDataGenerator()->create_group_member(['userid' => $user->id, 'groupid' => $group->id]);
 
+        // Memberships are cached, so use a new manager.
+        $capabilitymanager = $this->managerfactory->get_capability_manager($forum);
         $this->assertTrue($capabilitymanager->can_reply_to_post($user, $discussion, $post));
 
         // Forum in visible group mode.
@@ -938,6 +1270,8 @@ final class managers_capability_test extends \advanced_testcase {
 
         $this->getDataGenerator()->create_group_member(['userid' => $user->id, 'groupid' => $group->id]);
 
+        // Memberships are cached, so use a new manager.
+        $capabilitymanager = $this->managerfactory->get_capability_manager($forum);
         $this->assertTrue($capabilitymanager->can_reply_to_post($user, $discussion, $post));
 
         // Make the post a private reply.

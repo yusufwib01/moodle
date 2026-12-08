@@ -4205,6 +4205,53 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
+     * Separate groups discussions are visible to members and accessallgroups users.
+     */
+    public function test_forum_user_can_see_group_discussion_separate_groups(): void {
+        $this->resetAfterTest();
+
+        $generator = $this->getDataGenerator();
+        $forumgenerator = $generator->get_plugin_generator('mod_forum');
+        $course = $generator->create_course();
+        $forum = $forumgenerator->create_instance(['course' => $course->id, 'groupmode' => SEPARATEGROUPS]);
+        $cm = get_coursemodule_from_instance('forum', $forum->id);
+        $context = \context_module::instance($cm->id);
+
+        $groupa = $generator->create_group(['courseid' => $course->id]);
+        $groupb = $generator->create_group(['courseid' => $course->id]);
+        $teacher = $generator->create_and_enrol($course, 'editingteacher');
+        $member = $generator->create_and_enrol($course, 'student');
+        $nonmember = $generator->create_and_enrol($course, 'student');
+        $generator->create_group_member(['groupid' => $groupa->id, 'userid' => $member->id]);
+
+        $discussions = [];
+        foreach (['a' => $groupa->id, 'b' => $groupb->id, 'all' => -1] as $key => $groupid) {
+            $discussions[$key] = $forumgenerator->create_discussion([
+                'course' => $course->id,
+                'forum' => $forum->id,
+                'userid' => $teacher->id,
+                'groupid' => $groupid,
+            ]);
+        }
+
+        $expected = [
+            'teacher' => [$teacher, ['a' => true, 'b' => true, 'all' => true]],
+            'member' => [$member, ['a' => true, 'b' => false, 'all' => true]],
+            'nonmember' => [$nonmember, ['a' => false, 'b' => false, 'all' => true]],
+        ];
+        foreach ($expected as $name => [$user, $visible]) {
+            $this->setUser($user);
+            foreach ($visible as $key => $canview) {
+                $this->assertSame(
+                    $canview,
+                    forum_user_can_see_group_discussion($discussions[$key], $cm, $context),
+                    "$name viewing discussion $key",
+                );
+            }
+        }
+    }
+
+    /**
      * Tests forum_count_discussions.
      */
     public function test_forum_count_discussions(): void {
