@@ -33,6 +33,7 @@ require_once(__DIR__ . '/generator_trait.php');
  * @copyright  2019 Ryan Wyllie <ryan@moodle.com>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_forum\local\vaults\discussion_list::class)]
 final class vaults_discussion_list_test extends \advanced_testcase {
     // Make use of the test generator trait.
     use mod_forum_tests_generator_trait;
@@ -545,6 +546,70 @@ final class vaults_discussion_list_test extends \advanced_testcase {
 
         $DB->update_record('forum_discussions',
             (object) array('id' => $discussion->id, 'pinned' => FORUM_DISCUSSION_PINNED));
+    }
+
+    /**
+     * Paged results match the unpaged list for every sort order.
+     */
+    public function test_paged_results_match_unpaged_list(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $datagenerator = $this->getDataGenerator();
+        $course = $datagenerator->create_course();
+        $user = $datagenerator->create_user();
+        $datagenerator->enrol_user($user->id, $course->id);
+        $group = $datagenerator->create_group(['courseid' => $course->id]);
+        $forum = $datagenerator->create_module('forum', ['course' => $course->id]);
+        $this->setUser($user);
+
+        $time = time();
+        $discussions = [];
+        foreach (range(1, 7) as $i) {
+            [$discussion, $post] = $this->helper_post_to_forum($forum, $user, [
+                'name' => 'Discussion ' . (8 - $i),
+                'groupid' => $i % 2 ? -1 : $group->id,
+            ]);
+            // Equal times on some rows check the id tie-break.
+            $DB->set_field('forum_discussions', 'timemodified', $time - intdiv($i, 2), ['id' => $discussion->id]);
+            foreach (range(1, $i % 3) as $unused) {
+                $this->helper_reply_to_post($post, $user);
+            }
+            $discussions[] = $discussion;
+        }
+        $this->pin_discussion($discussions[4]);
+        $this->star_discussion($discussions[2], true);
+        $this->star_discussion($discussions[5], true);
+
+        $ids = fn(array $summaries): array => array_values(array_map(fn($s) => $s->get_discussion()->get_id(), $summaries));
+        foreach (range(1, 12) as $sortorder) {
+            $fetches = [
+                fn($limit, $offset) => $this->vault->get_from_forum_id(
+                    $forum->id,
+                    true,
+                    $user->id,
+                    $sortorder,
+                    $limit,
+                    $offset,
+                ),
+                fn($limit, $offset) => $this->vault->get_from_forum_id_and_group_id(
+                    $forum->id,
+                    [$group->id],
+                    true,
+                    $user->id,
+                    $sortorder,
+                    $limit,
+                    $offset,
+                ),
+            ];
+            foreach ($fetches as $fetch) {
+                $all = $ids($fetch(0, 0));
+                $paged = array_merge($ids($fetch(3, 0)), $ids($fetch(3, 3)), $ids($fetch(3, 6)));
+                $this->assertCount(7, $all);
+                $this->assertSame($all, $paged, "Sort order {$sortorder}");
+                $this->assertSame([], $fetch(3, 9));
+            }
+        }
     }
 
     /**

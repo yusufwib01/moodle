@@ -112,6 +112,19 @@ class discussion_list extends db_table_vault {
      * @return string
      */
     protected function generate_get_records_sql(?string $wheresql = null, ?string $sortsql = null, ?int $userid = null): string {
+        return $this->build_records_sql($wheresql, $sortsql, $userid, false);
+    }
+
+    /**
+     * Build the full SQL, or the SQL selecting only the discussion id and the sort columns.
+     *
+     * @param string|null $wheresql Where conditions for the SQL
+     * @param string|null $sortsql Order by conditions for the SQL
+     * @param int|null $userid The ID of the user we are performing this query for
+     * @param bool $idsonly Select only the discussion id and the sort columns
+     * @return string
+     */
+    private function build_records_sql(?string $wheresql, ?string $sortsql, ?int $userid, bool $idsonly): string {
         $alias = $this->get_table_alias();
 
         $includefavourites = $userid ? true : false;
@@ -149,6 +162,24 @@ class discussion_list extends db_table_vault {
             $this->get_sort_order(self::SORTORDER_REPLIES_ASC, $includefavourites)
         ];
         $issortbyreplies = in_array($sortsql, $sortkeys);
+
+        if ($idsonly) {
+            $fields = "{$alias}.id";
+            $namesorts = [
+                $this->get_sort_order(self::SORTORDER_DISCUSSION_DESC, $includefavourites),
+                $this->get_sort_order(self::SORTORDER_DISCUSSION_ASC, $includefavourites),
+            ];
+            if (in_array($sortsql, $namesorts)) {
+                $fields .= ", {$alias}.name AS {$alias}name";
+            }
+            $startersorts = [
+                $this->get_sort_order(self::SORTORDER_STARTER_DESC, $includefavourites),
+                $this->get_sort_order(self::SORTORDER_STARTER_ASC, $includefavourites),
+            ];
+            if (in_array($sortsql, $startersorts)) {
+                $fields .= ', ' . $firstauthorfields;
+            }
+        }
 
         $tables = $thistable->get_from_sql();
         $tables .= ' JOIN ' . $posttable->get_from_sql() . ' ON fp.id = ' . $alias . '.firstpost';
@@ -414,9 +445,8 @@ class discussion_list extends db_table_vault {
         ]);
 
         $includefavourites = $includepostsforuser ? true : false;
-        $sql = $this->generate_get_records_sql($wheresql, $this->get_sort_order($sortorder, $includefavourites),
-            $includepostsforuser);
-        $records = $this->get_db()->get_records_sql($sql, $params, $offset, $limit);
+        $sortsql = $this->get_sort_order($sortorder, $includefavourites);
+        $records = $this->get_page_records($wheresql, $params, $sortsql, $includepostsforuser, $offset, $limit);
 
         return $this->transform_db_records_to_entities($records);
     }
@@ -466,11 +496,55 @@ class discussion_list extends db_table_vault {
         ]);
 
         $includefavourites = $includepostsforuser ? true : false;
-        $sql = $this->generate_get_records_sql($wheresql, $this->get_sort_order($sortorder, $includefavourites),
-            $includepostsforuser);
-        $records = $this->get_db()->get_records_sql($sql, $params, $offset, $limit);
+        $sortsql = $this->get_sort_order($sortorder, $includefavourites);
+        $records = $this->get_page_records($wheresql, $params, $sortsql, $includepostsforuser, $offset, $limit);
 
         return $this->transform_db_records_to_entities($records);
+    }
+
+    /**
+     * Fetch one page of records: sort the narrow discussion rows first, then load the full rows for that page only.
+     *
+     * @param string $wheresql Where conditions for the SQL
+     * @param array $params Parameters for the where conditions
+     * @param string $sortsql Order by conditions for the SQL
+     * @param int|null $userid The ID of the user we are performing this query for
+     * @param int $offset The record offset
+     * @param int $limit The number of records to fetch
+     * @return stdClass[] The records, in page order
+     */
+    private function get_page_records(
+        string $wheresql,
+        array $params,
+        string $sortsql,
+        ?int $userid,
+        int $offset,
+        int $limit,
+    ): array {
+        $db = $this->get_db();
+        $alias = $this->get_table_alias();
+
+        // Without a limit the id list could exceed the database's IN list limit.
+        if ($limit === 0) {
+            return $db->get_records_sql($this->generate_get_records_sql($wheresql, $sortsql, $userid), $params, $offset);
+        }
+
+        $idssql = $this->build_records_sql($wheresql, $sortsql, $userid, true);
+        $ids = array_keys($db->get_records_sql($idssql, $params, $offset, $limit));
+        if (empty($ids)) {
+            return [];
+        }
+
+        [$insql, $inparams] = $db->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'pageid');
+        $records = $db->get_records_sql($this->generate_get_records_sql("{$alias}.id {$insql}"), $inparams);
+
+        $ordered = [];
+        foreach ($ids as $id) {
+            if (isset($records[$id])) {
+                $ordered[$id] = $records[$id];
+            }
+        }
+        return $ordered;
     }
 
     /**
