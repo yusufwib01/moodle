@@ -23,7 +23,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import {render, screen, within} from '@testing-library/react';
+import {fireEvent, render, screen, within} from '@testing-library/react';
 import DiscussionList from '@moodle/lms/mod_forum/discussionlist/DiscussionList';
 import type {DiscussionListProps} from '@moodle/lms/mod_forum/discussionlist/DiscussionList';
 import type {UseDiscussionListResult} from '@moodle/lms/mod_forum/discussionlist/useDiscussionList';
@@ -55,6 +55,14 @@ jest.mock('@moodle/lms/mod_forum/discussionlist/components/EmptyState', () => ({
 jest.mock('@moodle/lms/mod_forum/discussionlist/components/ErrorState', () => ({
     __esModule: true,
     'default': () => <div data-testid='error' />,
+}));
+jest.mock('@moodle/lms/mod_forum/discussionlist/components/SortSelect', () => ({
+    __esModule: true,
+    'default': ({value, onChange}: {value: number; onChange: (sortOrder: number) => void}) => (
+        <button type='button' data-testid='sort' data-value={value} onClick={() => {
+            onChange(5);
+        }} />
+    ),
 }));
 jest.mock('@moodle/lms/mod_forum/discussionlist/components/Notices', () => ({
     __esModule: true,
@@ -124,8 +132,14 @@ const setHookState = (state: Partial<UseDiscussionListResult>) => {
 };
 
 describe('mod_forum/discussionlist/DiscussionList', () => {
+    const startUrl = globalThis.location.href;
+
     beforeEach(() => {
         mockUseDiscussionList.mockReset();
+    });
+
+    afterEach(() => {
+        globalThis.history.replaceState(null, '', startUrl);
     });
 
     it('shows the loading state until the first response arrives', () => {
@@ -211,6 +225,13 @@ describe('mod_forum/discussionlist/DiscussionList', () => {
         expect(mockUseDiscussionList).toHaveBeenCalledWith(7, {sortOrder: 5, page: 2, perPage: 10});
     });
 
+    it('loads the default sort when the saved one is not in the sort menu', () => {
+        setHookState({isLoading: true});
+        render(<DiscussionList {...PROPS} forumId={7} sortOrder={10} />);
+
+        expect(mockUseDiscussionList).toHaveBeenCalledWith(7, {sortOrder: 1, page: 0, perPage: 100});
+    });
+
     it('leaves the group out when it is 0, so the route uses the current group', () => {
         setHookState({});
         render(<DiscussionList {...PROPS} groupId={0} />);
@@ -223,5 +244,50 @@ describe('mod_forum/discussionlist/DiscussionList', () => {
         render(<DiscussionList {...PROPS} groupId={12} />);
 
         expect(mockUseDiscussionList).toHaveBeenCalledWith(7, {sortOrder: 1, page: 0, perPage: 100, groupId: 12});
+    });
+
+    it('passes the sort order of the current query to the sort control', () => {
+        const items = [makeSummary(1, 'First')];
+        setHookState({items, data: makeResponse(items), query: {sortOrder: 8}});
+        render(<DiscussionList {...PROPS} sortOrder={1} />);
+
+        expect(screen.getByTestId('sort')).toHaveAttribute('data-value', '8');
+    });
+
+    it('falls back to the initial sort order while the query has none', () => {
+        const items = [makeSummary(1, 'First')];
+        setHookState({items, data: makeResponse(items), query: {}});
+        render(<DiscussionList {...PROPS} sortOrder={3} />);
+
+        expect(screen.getByTestId('sort')).toHaveAttribute('data-value', '3');
+    });
+
+    it('changes the sort order of the query when the sort control changes', () => {
+        const items = [makeSummary(1, 'First')];
+        const setQuery = jest.fn();
+        setHookState({items, data: makeResponse(items), setQuery});
+        render(<DiscussionList {...PROPS} />);
+        fireEvent.click(screen.getByTestId('sort'));
+
+        expect(setQuery).toHaveBeenCalledWith({sortOrder: 5});
+    });
+
+    it('puts the new sort order in the URL and drops the page', () => {
+        globalThis.history.replaceState(null, '', '/mod/forum/view.php?id=58&o=1&p=2&page=3');
+        const items = [makeSummary(1, 'First')];
+        setHookState({items, data: makeResponse(items)});
+        render(<DiscussionList {...PROPS} />);
+        fireEvent.click(screen.getByTestId('sort'));
+
+        expect(globalThis.location.pathname).toBe('/mod/forum/view.php');
+        expect(globalThis.location.search).toBe('?id=58&o=5');
+    });
+
+    it('keeps the sort control in the end area of the header', () => {
+        const items = [makeSummary(1, 'First')];
+        setHookState({items, data: makeResponse(items)});
+        const {container} = render(<DiscussionList {...PROPS} />);
+
+        expect(container.querySelector('.mod_forum-discussionlist-header-end')).toContainElement(screen.getByTestId('sort'));
     });
 });

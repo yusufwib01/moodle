@@ -35,6 +35,10 @@
     "eject": "risky",
     "wrap": "risky"
   },
+  "discussionlist/components/SortSelect": {
+    "eject": "risky",
+    "wrap": "risky"
+  },
   "discussionlist/DiscussionList": {
     "eject": "prohibited",
     "wrap": "risky"

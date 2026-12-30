@@ -1,0 +1,7 @@
+import{useEffect as N,useState as l}from"react";import{Dropdown as k,DropdownItemSelect as D,DropdownTrigger as I}from"@moodlehq/design-system";import{getStrings as g}from"@moodle/lms/core/stringUtils";import{SORT_OPTIONS as c,getMenuSortOrder as T}from"@moodle/lms/mod_forum/discussionlist/sortOptions";import{jsx as r}from"react/jsx-runtime";/**
+ * Sort control of the forum discussion list.
+ *
+ * @module     mod_forum/discussionlist/components/SortSelect
+ * @copyright  2026 Yusuf Wibisono <yusuf.wibisono@moodle.com>
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */function _({value:b,onChange:S}){const o=T(b),[m,d]=l(!1),[s,O]=l(null),[v,w]=l({}),u=c.find(e=>e.value===o).identifier;N(()=>{let e=!1;const a=c.map(n=>n.identifier);return(async()=>{const n=await g(a.map(t=>({key:t,component:"mod_forum"}))),y=await g(n.map(t=>({key:"sortdiscussions",component:"mod_forum",param:t})));e||(O(Object.fromEntries(a.map((t,i)=>[t,n[i]]))),w(Object.fromEntries(a.map((t,i)=>[t,y[i]]))))})().catch(()=>{}),()=>{e=!0}},[]);const f=s?.[u],p=v[u];if(s===null||f===void 0||p===void 0)return null;const h=e=>{d(!1),e!==o&&S(e)};return r(k,{open:m,onOpenChange:d,placement:"bottom-end",trigger:r(I,{label:f,appearance:"default",size:"md",open:m,"aria-label":p,startIcon:r("i",{className:"fa-solid fa-sort","aria-hidden":"true"})}),children:c.map(e=>r(D,{className:"mod_forum-discussionlist-sortitem",label:s[e.identifier],selected:e.value===o,onClick:()=>{h(e.value)}},e.value))})}export{_ as default};

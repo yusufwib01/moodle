@@ -18,73 +18,97 @@ import ErrorState from "@moodle/lms/mod_forum/discussionlist/components/ErrorSta
 import ListHeader from "@moodle/lms/mod_forum/discussionlist/components/ListHeader";
 import LoadingState from "@moodle/lms/mod_forum/discussionlist/components/LoadingState";
 import Notices from "@moodle/lms/mod_forum/discussionlist/components/Notices";
+import SortSelect from "@moodle/lms/mod_forum/discussionlist/components/SortSelect";
+import { getMenuSortOrder } from "@moodle/lms/mod_forum/discussionlist/sortOptions";
 function DiscussionList({ forumId, sortOrder, page, perPage, groupId }) {
-  const initialQuery = { sortOrder, page, perPage };
+  const initialSortOrder = getMenuSortOrder(sortOrder);
+  const initialQuery = { sortOrder: initialSortOrder, page, perPage };
   if (groupId > 0) {
     initialQuery.groupId = groupId;
   }
-  const { error, items, data } = useDiscussionList(forumId, initialQuery);
+  const { query, setQuery, error, items, data } = useDiscussionList(forumId, initialQuery);
   if (error) {
     return /* @__PURE__ */ jsxDEV("div", { className: "mod_forum-discussionlist", children: /* @__PURE__ */ jsxDEV(ErrorState, {}, void 0, false, {
       fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-      lineNumber: 89,
+      lineNumber: 92,
       columnNumber: 17
     }, this) }, void 0, false, {
       fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-      lineNumber: 88,
+      lineNumber: 91,
       columnNumber: 13
     }, this);
   }
   if (!data) {
     return /* @__PURE__ */ jsxDEV("div", { className: "mod_forum-discussionlist", children: /* @__PURE__ */ jsxDEV(LoadingState, {}, void 0, false, {
       fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-      lineNumber: 97,
+      lineNumber: 100,
       columnNumber: 17
     }, this) }, void 0, false, {
       fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-      lineNumber: 96,
+      lineNumber: 99,
       columnNumber: 13
     }, this);
   }
   const tracked = data.forum.userstate.tracked === 1;
+  const handleSortChange = /* @__PURE__ */ __name((newSortOrder) => {
+    setQuery({ sortOrder: newSortOrder });
+    const url = new URL(globalThis.location.href);
+    url.searchParams.set("o", String(newSortOrder));
+    url.searchParams.delete("page");
+    url.searchParams.delete("p");
+    globalThis.history.replaceState(globalThis.history.state, "", url);
+  }, "handleSortChange");
   return /* @__PURE__ */ jsxDEV("div", { className: "mod_forum-discussionlist", children: [
     /* @__PURE__ */ jsxDEV(Notices, { notices: data.notices }, void 0, false, {
       fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-      lineNumber: 106,
+      lineNumber: 118,
       columnNumber: 13
     }, this),
     items.length === 0 && /* @__PURE__ */ jsxDEV(EmptyState, {}, void 0, false, {
       fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-      lineNumber: 107,
+      lineNumber: 119,
       columnNumber: 36
     }, this),
     items.length > 0 && /* @__PURE__ */ jsxDEV("div", { className: "mod_forum-discussionlist-container", children: [
-      /* @__PURE__ */ jsxDEV(ListHeader, {}, void 0, false, {
-        fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-        lineNumber: 110,
-        columnNumber: 21
-      }, this),
+      /* @__PURE__ */ jsxDEV(
+        ListHeader,
+        {
+          end: /* @__PURE__ */ jsxDEV(SortSelect, { value: query.sortOrder ?? initialSortOrder, onChange: handleSortChange }, void 0, false, {
+            fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
+            lineNumber: 123,
+            columnNumber: 30
+          }, this)
+        },
+        void 0,
+        false,
+        {
+          fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
+          lineNumber: 122,
+          columnNumber: 21
+        },
+        this
+      ),
       /* @__PURE__ */ jsxDEV("ul", { className: "mod_forum-discussionlist-items", role: "list", children: items.map((summary) => /* @__PURE__ */ jsxDEV("li", { className: "mod_forum-discussionlist-item", children: /* @__PURE__ */ jsxDEV(DiscussionCard, { summary, tracked }, void 0, false, {
         fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-        lineNumber: 115,
+        lineNumber: 129,
         columnNumber: 33
       }, this) }, summary.id, false, {
         fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-        lineNumber: 114,
+        lineNumber: 128,
         columnNumber: 29
       }, this)) }, void 0, false, {
         fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-        lineNumber: 112,
+        lineNumber: 126,
         columnNumber: 21
       }, this)
     ] }, void 0, true, {
       fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-      lineNumber: 109,
+      lineNumber: 121,
       columnNumber: 17
     }, this)
   ] }, void 0, true, {
     fileName: "public/mod/forum/js/esm/src/discussionlist/DiscussionList.tsx",
-    lineNumber: 105,
+    lineNumber: 117,
     columnNumber: 9
   }, this);
 }

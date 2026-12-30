@@ -32,6 +32,8 @@ import ErrorState from '@moodle/lms/mod_forum/discussionlist/components/ErrorSta
 import ListHeader from '@moodle/lms/mod_forum/discussionlist/components/ListHeader';
 import LoadingState from '@moodle/lms/mod_forum/discussionlist/components/LoadingState';
 import Notices from '@moodle/lms/mod_forum/discussionlist/components/Notices';
+import SortSelect from '@moodle/lms/mod_forum/discussionlist/components/SortSelect';
+import {getMenuSortOrder} from '@moodle/lms/mod_forum/discussionlist/sortOptions';
 
 export type DiscussionListProps = {
     /** The forum instance id. */
@@ -63,7 +65,7 @@ export type DiscussionListProps = {
  *
  * A failed request shows the error state, never the empty state, so a failure does not look like a forum without
  * discussions. The loading state shows only until the first response: after that, the list stays on screen while
- * a new one loads.
+ * a new one loads. The sort control in the header changes the sort order of the query.
  *
  * @param props Component props.
  * @param props.forumId The forum instance id.
@@ -74,14 +76,15 @@ export type DiscussionListProps = {
  * @returns The list root element.
  */
 export default function DiscussionList({forumId, sortOrder, page, perPage, groupId}: DiscussionListProps) {
-    const initialQuery: DiscussionListQuery = {sortOrder, page, perPage};
+    const initialSortOrder = getMenuSortOrder(sortOrder);
+    const initialQuery: DiscussionListQuery = {sortOrder: initialSortOrder, page, perPage};
     // An explicit 0 asks the route for all participants, which it refuses to users who cannot see them. Without a
     // group id the route uses the current group, the same group the page shows.
     if (groupId > 0) {
         initialQuery.groupId = groupId;
     }
 
-    const {error, items, data} = useDiscussionList(forumId, initialQuery);
+    const {query, setQuery, error, items, data} = useDiscussionList(forumId, initialQuery);
 
     if (error) {
         return (
@@ -100,6 +103,15 @@ export default function DiscussionList({forumId, sortOrder, page, perPage, group
     }
 
     const tracked = data.forum.userstate.tracked === 1;
+    const handleSortChange = (newSortOrder: number) => {
+        setQuery({sortOrder: newSortOrder});
+
+        const url = new URL(globalThis.location.href);
+        url.searchParams.set('o', String(newSortOrder));
+        url.searchParams.delete('page');
+        url.searchParams.delete('p');
+        globalThis.history.replaceState(globalThis.history.state, '', url);
+    };
 
     return (
         <div className='mod_forum-discussionlist'>
@@ -107,7 +119,9 @@ export default function DiscussionList({forumId, sortOrder, page, perPage, group
             {items.length === 0 && <EmptyState />}
             {items.length > 0 && (
                 <div className='mod_forum-discussionlist-container'>
-                    <ListHeader />
+                    <ListHeader
+                        end={<SortSelect value={query.sortOrder ?? initialSortOrder} onChange={handleSortChange} />}
+                    />
                     {/* Safari drops the list semantics of a list styled with list-style: none, so the role is explicit. */}
                     <ul className='mod_forum-discussionlist-items' role='list'>
                         {items.map(summary => (

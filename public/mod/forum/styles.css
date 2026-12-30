@@ -456,6 +456,11 @@ span.unread {
     border-radius: var(--mds-border-radius-md);
 }
 
+/* The portaled sort menu stacks above the stretched card links, at the theme's $zindex-dropdown. */
+.mds-dropdown-menu:has(> .mod_forum-discussionlist-sortitem) {
+    z-index: 1000;
+}
+
 /* The end area wraps below the start area when both do not fit on one line. */
 .mod_forum-discussionlist-header {
     display: flex;
